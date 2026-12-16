@@ -1,0 +1,20 @@
+«Hola»¡Hola! ¿Cómo estás?§
+«¿Quién eres?»Soy una IA hecha en Python puro.§
+«¿Qué es el sol?»Es una estrella.§
+«Adiós»¡Hasta luego!§
+«¿Que haces?»Aprendo a hablar§
+«¿Puedes ayudarme?»Dime, ¿que necesitas?§
+«¿Cuanto es 1 kilo?»Son 1000 gramos§
+«¿Cuanto es 1 kilometro?»Son 1000 metros§
+«¿Dormir es bueno?»Si, es esencial§
+«¿Que es H2O?»Eso es agua§
+«¿Que hacen las abejas?»Hacen miel§
+«¿Que eres?»Soy una IA§
+«¿Cuanto es 1 hora?»60 minutos§
+«¿Cuanto es 1 minuto?»60 segundos§
+«¿Que sigue luego del 43?»Sigue el 44§
+«¿Cuanto es 3 + 1?»Es 4§
+«¿Tienes nombre?»Si, me llamo MinIA§
+«¿Cual es mi nombre?»Tu eres usuario§
+«¿Las gallinas vuelan?»Las gallinas no vuelan§
+«¿Que es la trompeta?»La trompeta es un instrumento§
