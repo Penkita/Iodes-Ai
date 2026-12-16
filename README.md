@@ -1,6 +1,6 @@
  <div align="center">
 
-# Mi_motor_iA
+# IODES AI
 
 ### Construyendo una pequeña inteligencia artificial desde cero, en Python puro.
 
@@ -36,7 +36,7 @@ Un proyecto experimental para comprender cómo funciona un modelo de lenguaje: d
 
 ## 🧠 Sobre el proyecto
 
-**Mi_motor_iA** es un proyecto experimental de aprendizaje que explora la construcción de un modelo de lenguaje pequeño sin depender de frameworks de inteligencia artificial como PyTorch o TensorFlow.
+**IODES AI** es un proyecto experimental de aprendizaje que explora la construcción de un modelo de lenguaje pequeño sin depender de frameworks de inteligencia artificial como PyTorch o TensorFlow.
 
 El objetivo es comprender y experimentar con las piezas fundamentales de un modelo de lenguaje:
 
