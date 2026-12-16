@@ -359,5 +359,6 @@ Hecho con curiosidad, Python y ganas de entender cómo funciona la inteligencia 
 **IODES AI · MinIA**
 
 Desarrollado por [@Penkita](https://github.com/Penkita)
+Sostenido y Documentado por [@Lulubumps](https://github.com/lulubumps)
 
 </div>
