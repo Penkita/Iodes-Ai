@@ -54,7 +54,7 @@ El objetivo es comprender y experimentar con las piezas fundamentales de un mode
 
 El proyecto utiliza como corpus principal el texto de **Don Quijote de la Mancha**, de Miguel de Cervantes, junto con un pequeño conjunto de preguntas y respuestas para experimentar con el ajuste conversacional.
 
-> **MinIA** es el nombre que aparece en los ejemplos de conversación. Mi_motor_iA es el repositorio y el motor experimental que los hace posibles.
+> **MinIA** es el nombre que aparece en los ejemplos de conversación. IODES AI es el repositorio y el motor experimental que los hace posibles.
 
 ## ⚙️ ¿Cómo funciona?
 
@@ -128,7 +128,7 @@ Durante la generación, el modelo predice un carácter a la vez. La temperatura 
 ## 📁 Estructura del repositorio
 
 ```text
-Mi_motor_iA/
+IODES AI/
 ├── .gitattributes
 ├── Datos.txt
 ├── Chat_puro.txt
@@ -173,8 +173,8 @@ Los archivos de vocabulario, datos binarios y pesos son artefactos utilizados po
 Clona el repositorio:
 
 ```bash
-git clone https://github.com/Penkita/Mi_motor_iA.git
-cd Mi_motor_iA
+git clone https://github.com/Penkita/IODES AI.git
+cd IODES AI
 ```
 
 Comprueba que Python esté disponible:
@@ -320,7 +320,7 @@ Este repositorio está en una etapa experimental. Conviene tener presentes estos
 
 ## 🔐 Seguridad
 
-Mi_motor_iA es actualmente un proyecto local de experimentación. En el código revisado no se observan llamadas a servicios remotos, endpoints, mecanismos de autenticación ni gestión de cuentas.
+IODES AI es actualmente un proyecto local de experimentación. En el código revisado no se observan llamadas a servicios remotos, endpoints, mecanismos de autenticación ni gestión de cuentas.
 
 Recomendaciones para su uso:
 
@@ -356,7 +356,7 @@ El repositorio contiene una primera cadena funcional de experimentación:
 
 Hecho con curiosidad, Python y ganas de entender cómo funciona la inteligencia artificial desde dentro.
 
-**Mi_motor_iA · MinIA**
+**IODES AI · MinIA**
 
 Desarrollado por [@Penkita](https://github.com/Penkita)
 
