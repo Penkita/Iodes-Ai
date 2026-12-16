@@ -1,13 +1,20 @@
-"""Motor de IODES AI: autograd, Transformer, Adam y utilidades.
+"""Motor de IODES AI: el «cerebro» completo en Python puro.
 
-Todo en Python puro (solo biblioteca estándar). Lo importan paso3, paso4,
-paso5 y los tests, así no hay código duplicado.
+Todo usa solo la biblioteca estándar. Se lee de arriba hacia abajo:
+
+  1. Autograd ............ cómo se calculan los gradientes (cómo aprende).
+  2. Operaciones ......... sumas, productos, softmax y la función de pérdida.
+  3. Modelo .............. el mini Transformer (cómo predice).
+  4. Optimizador ......... Adam y el programa de learning rate.
+  5. Datos y generación .. texto <-> números y cómo se escribe una respuesta.
 """
 import array
+import gc
 import json
 import math
+import os
 import random
-import sys
+from contextlib import contextmanager
 from operator import mul
 from pathlib import Path
 
@@ -22,13 +29,20 @@ def _nada():
 
 
 class Valor:
+    """Un número que recuerda cómo se calculó.
+
+    `data` es el número y `grad` indica cuánto cambia el error final si este
+    número sube un poquito. Cada operación guarda una función `_backward` que
+    reparte el gradiente a los números de los que salió (regla de la cadena).
+    """
+
     __slots__ = ("data", "grad", "_backward", "_prev")
 
     def __init__(self, data, _hijos=()):
         self.data = float(data)
         self.grad = 0.0
         self._backward = _nada
-        self._prev = _hijos  # siempre una tupla
+        self._prev = _hijos  # de qué números salió (tupla vacía si es un peso)
 
     def __add__(self, otro):
         otro = otro if isinstance(otro, Valor) else Valor(otro)
@@ -89,36 +103,64 @@ class Valor:
     def __sub__(self, otro):
         return self + (-otro)
 
+    def __rsub__(self, otro):
+        return (-self) + otro
+
     def __truediv__(self, otro):
         return self * (otro ** -1)
 
-    def __radd__(self, otro):
-        return self + otro
+    def __rtruediv__(self, otro):
+        return (self ** -1) * otro
 
-    def __rmul__(self, otro):
-        return self * otro
+    __radd__ = __add__
+    __rmul__ = __mul__
 
     def backward(self):
-        """Backpropagation con orden topológico ITERATIVO (sin RecursionError)."""
-        topo, visitados, pila = [], set(), [(self, False)]
+        """Reparte el gradiente desde este nodo hasta los pesos.
+
+        Usa una pila en vez de recursión (así no aparece RecursionError) y, al
+        terminar, desconecta el grafo para liberar memoria. Por eso solo se
+        puede llamar una vez por cada cálculo.
+        """
+        orden, vistos, pila = [], set(), [(self, False)]
         while pila:
             v, listo = pila.pop()
             if listo:
-                topo.append(v)
-                continue
-            if v in visitados:
-                continue
-            visitados.add(v)
-            pila.append((v, True))
-            for h in v._prev:
-                pila.append((h, False))
+                orden.append(v)
+            elif v not in vistos:
+                vistos.add(v)
+                pila.append((v, True))
+                # Los pesos (sin hijos) no necesitan visitarse.
+                pila.extend((h, False) for h in v._prev if h._prev and h not in vistos)
         self.grad = 1.0
-        for v in reversed(topo):
+        for v in reversed(orden):
             v._backward()
+            v._backward, v._prev = _nada, ()
 
 
+@contextmanager
+def sin_recolector():
+    """Pausa el recolector de basura de Python mientras se entrena.
+
+    Entrenar crea cientos de miles de objetos y el recolector los revisa una y
+    otra vez sin encontrar nada que borrar. Pausarlo hace el paso unas dos veces
+    más rápido; la memoria se libera igual porque `backward` desconecta el grafo.
+    """
+    estaba_activo = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if estaba_activo:
+            gc.enable()
+
+
+# =============================================================================
+# 2. Operaciones sobre listas de Valor
+#    Cada una crea UN solo nodo aunque sume muchos números: menos memoria y
+#    bastante más rápido que encadenar sumas y multiplicaciones sueltas.
+# =============================================================================
 def suma(valores):
-    """Suma de una lista de Valor en UN solo nodo (en vez de una cadena de sumas)."""
     out = Valor(sum(v.data for v in valores), tuple(valores))
 
     def _backward():
@@ -130,12 +172,8 @@ def suma(valores):
 
 
 def suma_productos(a, b):
-    """Producto punto de dos listas de Valor en UN solo nodo.
-
-    Reemplaza la cadena de `*` y `+` del matmul original: mucho menos nodos
-    en el grafo, así que forward y backward son bastante más rápidos.
-    """
-    out = Valor(sum(x.data * y.data for x, y in zip(a, b)), tuple(a) + tuple(b))
+    """Producto punto: a[0]*b[0] + a[1]*b[1] + ..."""
+    out = Valor(sum([x.data * y.data for x, y in zip(a, b)]), tuple(a) + tuple(b))
 
     def _backward():
         g = out.grad
@@ -147,184 +185,225 @@ def suma_productos(a, b):
 
 
 def matmul(A, B):
-    Bt = list(zip(*B))
-    return [[suma_productos(fila, col) for col in Bt] for fila in A]
+    """Multiplicación de matrices (listas de filas)."""
+    columnas = list(zip(*B))
+    return [[suma_productos(fila, col) for col in columnas] for fila in A]
 
 
 def softmax_valor(vector):
+    """Convierte puntajes en probabilidades que suman 1."""
     m = max(v.data for v in vector)
     exps = [(v - m).exp() for v in vector]
-    inv = suma(exps) ** -1
-    return [e * inv for e in exps]
+    inverso = suma(exps) ** -1
+    return [e * inverso for e in exps]
 
 
-def crear_matriz(filas, cols, escala):
-    return [[Valor(random.gauss(0, escala)) for _ in range(cols)] for _ in range(filas)]
+def entropia_cruzada(logits, objetivo):
+    """Pérdida: -log(probabilidad que el modelo dio al carácter correcto).
 
+    Si el modelo está seguro y acierta, vale casi 0. Su gradiente es muy simple:
+    (probabilidad - 1) para el carácter correcto y (probabilidad) para el resto.
+    """
+    m = max(v.data for v in logits)
+    exps = [math.exp(v.data - m) for v in logits]
+    z = sum(exps)
+    out = Valor(math.log(z) - (logits[objetivo].data - m), tuple(logits))
 
-def cargar_matriz(datos):
-    return [[Valor(x) for x in fila] for fila in datos]
+    def _backward():
+        g = out.grad
+        for v, e in zip(logits, exps):
+            v.grad += g * e / z
+        logits[objetivo].grad -= g
+    out._backward = _backward
+    return out
 
 
 # =============================================================================
-# 2. Modelo
+# 3. Modelo
 # =============================================================================
-NOMBRES = ["token_emb", "pos_emb", "Wq", "Wk", "Wv", "Wo", "W1", "W2", "lm_head"]
-
-
 def _dot(a, b):
     return sum(map(mul, a, b))
 
 
-def _matmul_f(A, Bt):
-    return [[_dot(fila, col) for col in Bt] for fila in A]
+def _matmul_f(A, columnas_b):
+    return [[_dot(fila, col) for col in columnas_b] for fila in A]
 
 
 class MiniTransformer:
-    """Transformer autorregresivo de caracteres: 1 bloque, 1 cabeza."""
+    """Transformer autorregresivo de caracteres: 1 bloque y 1 cabeza de atención.
 
-    def __init__(self, vocab_size, d_model, block_size):
-        self.vocab_size = vocab_size
+    Recibe caracteres y, para cada posición, puntúa cuál podría ser el
+    siguiente. `vocab` es un texto con todos los caracteres que conoce; el
+    número de cada carácter es su posición dentro de ese texto.
+    """
+
+    def __init__(self, vocab, d_model, block_size):
+        self.vocab = vocab
+        self.stoi = {c: i for i, c in enumerate(vocab)}  # carácter -> número
         self.d_model = d_model
         self.block_size = block_size
-        s = 1.0 / math.sqrt(d_model)
-        self.token_emb = crear_matriz(vocab_size, d_model, 0.1)
-        self.pos_emb = crear_matriz(block_size, d_model, 0.1)
-        self.Wq = crear_matriz(d_model, d_model, s)
-        self.Wk = crear_matriz(d_model, d_model, s)
-        self.Wv = crear_matriz(d_model, d_model, s)
-        self.Wo = crear_matriz(d_model, d_model, s)
-        self.W1 = crear_matriz(d_model, d_model * 2, s)
-        self.W2 = crear_matriz(d_model * 2, d_model, 1.0 / math.sqrt(d_model * 2))
-        self.lm_head = crear_matriz(d_model, vocab_size, s)
-        self._f = None  # caché de pesos en float para inferencia
+        for nombre, (filas, cols) in self.formas().items():
+            escala = 0.1 if nombre.endswith("_emb") else 1.0 / math.sqrt(filas)
+            setattr(self, nombre,
+                    [[Valor(random.gauss(0, escala)) for _ in range(cols)]
+                     for _ in range(filas)])
 
-    # ---- parámetros / guardado ------------------------------------------------
+    def formas(self):
+        """Tamaño (filas, columnas) de cada matriz de pesos."""
+        d, v = self.d_model, len(self.vocab)
+        return {
+            "token_emb": (v, d),                # significado de cada carácter
+            "pos_emb": (self.block_size, d),    # significado de cada posición
+            "Wq": (d, d),                       # atención: «qué busco»
+            "Wk": (d, d),                       # atención: «qué ofrezco»
+            "Wv": (d, d),                       # atención: «qué entrego»
+            "Wo": (d, d),                       # salida de la atención
+            "W1": (d, 2 * d),                   # red feed-forward (expande)
+            "W2": (2 * d, d),                   # red feed-forward (reduce)
+            "lm_head": (d, v),                  # puntaje de cada carácter
+        }
+
+    # ---- parámetros, guardado y carga -----------------------------------------
     def parametros(self):
-        return [p for n in NOMBRES for fila in getattr(self, n) for p in fila]
-
-    def a_dict(self):
-        d = {"d_model": self.d_model, "block_size": self.block_size}
-        for n in NOMBRES:
-            d[n] = [[v.data for v in fila] for fila in getattr(self, n)]
-        return d
+        return [p for n in self.formas() for fila in getattr(self, n) for p in fila]
 
     def guardar(self, ruta):
-        with open(ruta, "w", encoding="utf-8") as f:
-            json.dump(self.a_dict(), f)
+        """Guarda pesos y vocabulario juntos, para que nunca se desincronicen."""
+        datos = {"d_model": self.d_model, "block_size": self.block_size,
+                 "vocab": self.vocab}
+        for n in self.formas():
+            datos[n] = [[round(v.data, 6) for v in fila] for fila in getattr(self, n)]
+        ruta = Path(ruta)
+        temporal = ruta.with_name(ruta.name + ".tmp")
+        temporal.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporal, ruta)  # si se corta a medias, el original queda intacto
 
     @classmethod
     def cargar(cls, ruta):
-        with open(ruta, "r", encoding="utf-8") as f:
-            d = json.load(f)
+        """Carga un modelo y comprueba que las matrices midan lo que dicen."""
+        ruta = Path(ruta)
+        if not ruta.exists():
+            raise FileNotFoundError(f"No existe {ruta.name}.")
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
         m = cls.__new__(cls)
-        m.d_model = d["d_model"]
-        m.block_size = d["block_size"]
-        for n in NOMBRES:
-            setattr(m, n, cargar_matriz(d[n]))
-        m.vocab_size = len(m.token_emb)
-        m._f = None
+        try:
+            m.vocab = datos["vocab"]
+            m.d_model = datos["d_model"]
+            m.block_size = datos["block_size"]
+            m.stoi = {c: i for i, c in enumerate(m.vocab)}
+            for n, (filas, cols) in m.formas().items():
+                matriz = datos[n]
+                if len(matriz) != filas or any(len(f) != cols for f in matriz):
+                    raise ValueError(f"'{n}' no mide {filas}x{cols}")
+                setattr(m, n, [[Valor(x) for x in fila] for fila in matriz])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(
+                f"{ruta.name} está incompleto o no coincide consigo mismo ({error}). "
+                "Vuelve a entrenar."
+            ) from error
         return m
 
-    # ---- forward con autograd (entrenamiento) ----------------------------------
-    def forward(self, tokens_ids):
-        T = len(tokens_ids)
+    def _revisar_largo(self, ids):
+        if len(ids) > self.block_size:
+            raise ValueError(
+                f"Secuencia de {len(ids)} caracteres > block_size={self.block_size}")
+
+    # ---- forward con gradientes (entrenamiento) --------------------------------
+    def forward(self, ids, desde=0):
+        """Puntajes del siguiente carácter para las posiciones `desde` en adelante."""
+        self._revisar_largo(ids)
         d = self.d_model
-        if T > self.block_size:
-            raise ValueError(f"Secuencia de {T} tokens > block_size={self.block_size}")
+
+        # A) Cada carácter = su vector + el vector de su posición.
         x = [[self.token_emb[tok][j] + self.pos_emb[pos][j] for j in range(d)]
-             for pos, tok in enumerate(tokens_ids)]
+             for pos, tok in enumerate(ids)]
 
-        Q, K, V = matmul(x, self.Wq), matmul(x, self.Wk), matmul(x, self.Wv)
-        Vt = list(zip(*V))
+        # B) Autoatención causal: la posición i solo mira a las posiciones j <= i.
+        Q = matmul(x[desde:], self.Wq)
+        K = matmul(x, self.Wk)
+        V = matmul(x, self.Wv)
+        columnas_v = list(zip(*V))
         escala = 1.0 / math.sqrt(d)
-
-        # Atención causal: la posición i solo mira a j <= i (no se calcula el resto)
         atencion = []
-        for i in range(T):
-            scores = [suma_productos(Q[i], K[j]) * escala for j in range(i + 1)]
-            pesos = softmax_valor(scores)
-            atencion.append([suma_productos(pesos, Vt[c][:i + 1]) for c in range(d)])
+        for i, q in enumerate(Q, start=desde):
+            pesos = softmax_valor([suma_productos(q, K[j]) * escala for j in range(i + 1)])
+            atencion.append([suma_productos(pesos, col[:i + 1]) for col in columnas_v])
+        proy = matmul(atencion, self.Wo)
+        x = [[a + b for a, b in zip(f1, f2)] for f1, f2 in zip(x[desde:], proy)]
 
-        proj = matmul(atencion, self.Wo)
-        x = [[x[i][j] + proj[i][j] for j in range(d)] for i in range(T)]
-
+        # C) Red feed-forward con ReLU y conexión residual.
         oculta = [[v.relu() for v in fila] for fila in matmul(x, self.W1)]
         ff = matmul(oculta, self.W2)
-        x = [[x[i][j] + ff[i][j] for j in range(d)] for i in range(T)]
+        x = [[a + b for a, b in zip(f1, f2)] for f1, f2 in zip(x, ff)]
+
+        # D) Puntaje de cada carácter del vocabulario.
         return matmul(x, self.lm_head)
 
     def perdida_valor(self, x_ids, y_ids, desde=0):
-        """Entropía cruzada promedio (con grafo) sobre las posiciones t >= desde.
+        """Pérdida promedio (con gradientes) de las posiciones t >= desde.
 
-        `desde` permite enmascarar la pregunta y entrenar solo la respuesta.
-        Devuelve None si no hay posiciones que entrenar.
+        `desde` sirve para que en el chat solo se entrene la respuesta y no la
+        pregunta del usuario.
         """
-        n = len(x_ids) - desde
-        if n <= 0:
-            return None
-        logits = self.forward(x_ids)
-        total = None
-        for t in range(desde, len(x_ids)):
-            fila = logits[t]
-            m = max(v.data for v in fila)
-            exps = [(v - m).exp() for v in fila]
-            nll = suma(exps).log() - (fila[y_ids[t]] - m)  # -log softmax[y]
-            total = nll if total is None else total + nll
-        return total * (1.0 / n)
+        logits = self.forward(x_ids, desde)
+        perdidas = [entropia_cruzada(fila, y) for fila, y in zip(logits, y_ids[desde:])]
+        return suma(perdidas) * (1.0 / len(perdidas))
 
-    # ---- inferencia sin grafo (rápida) ------------------------------------------
-    def preparar_inferencia(self):
-        """Copia los pesos a floats. Llamar de nuevo si los pesos cambiaron."""
-        f = {"token_emb": [[v.data for v in fila] for fila in self.token_emb],
-             "pos_emb": [[v.data for v in fila] for fila in self.pos_emb]}
-        for n in NOMBRES[2:]:
-            f[n] = list(zip(*[[v.data for v in fila] for fila in getattr(self, n)]))
-        self._f = f
+    # ---- forward sin gradientes (rápido, para usar el modelo) -------------------
+    def pesos_float(self):
+        """Copia de los pesos como números simples."""
+        f = {}
+        for n in self.formas():
+            filas = [[v.data for v in fila] for fila in getattr(self, n)]
+            f[n] = filas if n.endswith("_emb") else list(zip(*filas))
+        return f
 
-    def logits_float(self, tokens_ids):
-        if self._f is None:
-            self.preparar_inferencia()
-        f, d, T = self._f, self.d_model, len(tokens_ids)
-        if T > self.block_size:
-            raise ValueError(f"Secuencia de {T} tokens > block_size={self.block_size}")
+    def logits_float(self, ids, pesos=None, ver_atencion=None):
+        """Lo mismo que `forward`, pero mucho más rápido porque no aprende.
+
+        Si `ver_atencion` es una lista, se llena con los pesos de atención.
+        """
+        self._revisar_largo(ids)
+        f = pesos or self.pesos_float()
         x = [[a + b for a, b in zip(f["token_emb"][t], f["pos_emb"][p])]
-             for p, t in enumerate(tokens_ids)]
+             for p, t in enumerate(ids)]
         Q, K, V = (_matmul_f(x, f["Wq"]), _matmul_f(x, f["Wk"]), _matmul_f(x, f["Wv"]))
-        Vt = list(zip(*V))
-        escala = 1.0 / math.sqrt(d)
-        att = []
-        for i in range(T):
-            sc = [_dot(Q[i], K[j]) * escala for j in range(i + 1)]
-            m = max(sc)
-            ex = [math.exp(s - m) for s in sc]
-            z = sum(ex)
-            w = [e / z for e in ex]
-            att.append([_dot(w, Vt[c][:i + 1]) for c in range(d)])
-        proj = _matmul_f(att, f["Wo"])
-        x = [[a + b for a, b in zip(r1, r2)] for r1, r2 in zip(x, proj)]
-        h = [[v if v > 0 else 0.0 for v in fila] for fila in _matmul_f(x, f["W1"])]
-        ff = _matmul_f(h, f["W2"])
+        columnas_v = list(zip(*V))
+        escala = 1.0 / math.sqrt(self.d_model)
+        atencion = []
+        for i in range(len(ids)):
+            puntajes = [_dot(Q[i], K[j]) * escala for j in range(i + 1)]
+            m = max(puntajes)
+            exps = [math.exp(s - m) for s in puntajes]
+            z = sum(exps)
+            w = [e / z for e in exps]
+            if ver_atencion is not None:
+                ver_atencion.append(w)
+            atencion.append([_dot(w, col[:i + 1]) for col in columnas_v])
+        proy = _matmul_f(atencion, f["Wo"])
+        x = [[a + b for a, b in zip(r1, r2)] for r1, r2 in zip(x, proy)]
+        oculta = [[v if v > 0 else 0.0 for v in fila] for fila in _matmul_f(x, f["W1"])]
+        ff = _matmul_f(oculta, f["W2"])
         x = [[a + b for a, b in zip(r1, r2)] for r1, r2 in zip(x, ff)]
         return _matmul_f(x, f["lm_head"])
 
-    def perdida_float(self, x_ids, y_ids, desde=0):
-        """Igual que perdida_valor pero sin grafo: sirve para validación."""
-        logits = self.logits_float(x_ids)
-        total, n = 0.0, 0
+    def perdida_float(self, x_ids, y_ids, desde=0, pesos=None):
+        """Igual que `perdida_valor` pero sin gradientes: sirve para medir."""
+        logits = self.logits_float(x_ids, pesos)
+        total = 0.0
         for t in range(desde, len(x_ids)):
             fila = logits[t]
             m = max(fila)
-            z = sum(math.exp(v - m) for v in fila)
-            total += math.log(z) - (fila[y_ids[t]] - m)
-            n += 1
-        return total / n if n else 0.0
+            total += math.log(sum(math.exp(v - m) for v in fila)) - (fila[y_ids[t]] - m)
+        return total / (len(x_ids) - desde)
 
 
 # =============================================================================
-# 3. Optimizador Adam + programa de learning rate
+# 4. Optimizador Adam + programa de learning rate
 # =============================================================================
 class Adam:
+    """Ajusta los pesos usando los gradientes y recordando los pasos anteriores."""
+
     def __init__(self, params, clip=None, b1=0.9, b2=0.999, eps=1e-8):
         self.params = params
         self.m = [0.0] * len(params)
@@ -362,63 +441,58 @@ def lr_en(paso, total, lr_max, lr_min, warmup):
 
 
 # =============================================================================
-# 4. Datos: vocabulario y archivos binarios portables
+# 5. Datos y generación
 # =============================================================================
-def cargar_vocab():
-    with open(C.buscar_archivo("vocabulario.json"), "r", encoding="utf-8") as f:
-        d = json.load(f)
-    stoi = d["stoi"]
-    itos = {int(k): v for k, v in d["itos"].items()}
-    return stoi, itos
+def construir_vocab(*textos):
+    """Todos los caracteres distintos de los textos, más los de CARACTERES_EXTRA."""
+    return "".join(sorted(set(C.CARACTERES_EXTRA).union(*textos)))
 
 
-def escribir_bin(ruta, ids):
-    """Enteros de 16 bits SIEMPRE en little-endian (portable entre equipos)."""
-    arr = array.array("H", ids)
-    if sys.byteorder == "big":
-        arr.byteswap()
-    Path(ruta).write_bytes(arr.tobytes())
-
-
-def leer_bin(ruta):
-    arr = array.array("H")
-    arr.frombytes(Path(ruta).read_bytes())
-    if sys.byteorder == "big":
-        arr.byteswap()
-    return arr
+def codificar(texto, stoi):
+    """Texto -> números. Ignora los caracteres que no estén en el vocabulario."""
+    return array.array("H", (stoi[c] for c in texto if c in stoi))
 
 
 def muestrear_ventana(datos, block_size, rng=random):
-    idx = rng.randint(0, len(datos) - block_size - 2)
-    return (list(datos[idx: idx + block_size]),
-            list(datos[idx + 1: idx + 1 + block_size]))
+    """Un trozo al azar (x) y el mismo trozo desplazado un carácter (y)."""
+    if len(datos) < block_size + 1:
+        raise ValueError(f"Se necesitan al menos {block_size + 1} caracteres de datos.")
+    i = rng.randint(0, len(datos) - block_size - 1)
+    return list(datos[i: i + block_size]), list(datos[i + 1: i + 1 + block_size])
 
 
-# =============================================================================
-# 5. Generación (chat)
-# =============================================================================
-def generar(modelo, stoi, itos, mensaje, temperatura=C.TEMPERATURA,
-            top_k=C.TOP_K, max_tokens=C.MAX_TOKENS, rng=random):
-    """Responde a `mensaje`. Devuelve (respuesta, caracteres_desconocidos)."""
-    limpio = "".join(c for c in mensaje if c not in (C.INICIO, C.SEP, C.FIN))
-    desconocidos = sorted({c for c in limpio if c not in stoi})
-    prompt = C.INICIO + limpio + C.SEP
-    contexto = [stoi[c] for c in prompt if c in stoi]
+def limpiar(texto):
+    """Quita los símbolos reservados del formato de chat y los saltos de línea."""
+    for simbolo in (C.INICIO, C.SEP, C.FIN):
+        texto = texto.replace(simbolo, "")
+    return " ".join(texto.split())
 
-    modelo.preparar_inferencia()
-    t = max(temperatura, 1e-3)  # evita división por cero
+
+def generar(modelo, mensaje, temperatura=C.TEMPERATURA, top_k=C.TOP_K,
+            max_tokens=C.MAX_TOKENS, rng=random, pesos=None):
+    """Responde a `mensaje`, un carácter cada vez.
+
+    Devuelve (respuesta, caracteres_desconocidos).
+    """
+    limpio = limpiar(mensaje)
+    desconocidos = sorted({c for c in limpio if c not in modelo.stoi})
+    contexto = [modelo.stoi[c] for c in C.INICIO + limpio + C.SEP if c in modelo.stoi]
+    pesos = pesos or modelo.pesos_float()
     salida = []
     for _ in range(max_tokens):
-        logits = modelo.logits_float(contexto[-modelo.block_size:])[-1]
-        orden = sorted(range(len(logits)), key=lambda i: logits[i], reverse=True)
-        if top_k and top_k < len(orden):
+        logits = modelo.logits_float(contexto[-modelo.block_size:], pesos)[-1]
+        orden = sorted(range(len(logits)), key=logits.__getitem__, reverse=True)
+        if top_k:
             orden = orden[:top_k]
-        m = max(logits[i] for i in orden)
-        pesos = [math.exp((logits[i] - m) / t) for i in orden]
-        sig = rng.choices(orden, weights=pesos, k=1)[0]
-        car = itos[sig]
-        if car == C.FIN:
+        if temperatura <= 0:
+            siguiente = orden[0]
+        else:
+            m = logits[orden[0]]
+            probs = [math.exp((logits[i] - m) / temperatura) for i in orden]
+            siguiente = rng.choices(orden, weights=probs, k=1)[0]
+        caracter = modelo.vocab[siguiente]
+        if caracter == C.FIN:
             break
-        salida.append(car)
-        contexto.append(sig)
+        salida.append(caracter)
+        contexto.append(siguiente)
     return "".join(salida), desconocidos
