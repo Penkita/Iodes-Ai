@@ -184,7 +184,7 @@ with open("train.bin", "rb") as f:
         pass
 
 # 2. Inicializar modelo (dimensiones compactas para correr rápido en Python puro)
-modelo = MiniTransformerEntrenable(vocab_size=vocab_size, d_model=16, block_size=16)
+modelo = MiniTransformerEntrenable(vocab_size=vocab_size, d_model=24, block_size=24)
 params = modelo.parametros()
 print(f"Total de parámetros entrenables: {len(params)}")
 
