@@ -14,7 +14,7 @@
 «¿Cuanto es 1 minuto?»60 segundos§
 «¿Que sigue luego del 43?»Sigue el 44§
 «¿Cuanto es 3 + 1?»Es 4§
-«¿Tienes nombre?»Si, me llamo MinIA§
+«¿Tienes nombre?»Si, me llamo Iodes§
 «¿Cual es mi nombre?»Tu eres usuario§
 «¿Las gallinas vuelan?»Las gallinas no vuelan§
 «¿Que es la trompeta?»La trompeta es un instrumento§
