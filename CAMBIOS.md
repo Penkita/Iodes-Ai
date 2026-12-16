@@ -73,3 +73,8 @@ git show e99ae0a:paso3_entrenar_puro.py > paso3_entrenar_puro.py
 ```
 
 Los pesos anteriores (16 dimensiones) están en `git show 3084677^:pesos_preentrenados.json`.
+
+## Después de la revisión
+
+- `python iodes.py` sin comando (por ejemplo, con el botón «Run» del editor) daba
+  `error: the following arguments are required: comando`. Ahora abre el chat.
