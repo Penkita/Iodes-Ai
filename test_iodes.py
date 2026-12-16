@@ -149,6 +149,15 @@ class TestDialogos(unittest.TestCase):
 
 
 @unittest.skipUnless((C.BASE / C.PESOS_CHAT).exists(), "todavía no hay pesos ajustados")
+class TestPrograma(unittest.TestCase):
+    def test_sin_comando_abre_el_chat(self):
+        with mock.patch("builtins.input", return_value="salir"), \
+             mock.patch("builtins.print") as imprimir:
+            iodes.main([])
+        salida = " ".join(str(a) for llamada in imprimir.call_args_list for a in llamada.args)
+        self.assertIn("CHAT DE IODES", salida)
+
+
 class TestPesosIncluidos(unittest.TestCase):
     def test_coinciden_con_la_configuracion(self):
         for nombre in (C.PESOS_BASE, C.PESOS_CHAT):

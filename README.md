@@ -54,6 +54,9 @@ IODES: ¡Hola! ¿Cómo estás?
 
 Para salir escribe `salir`.
 
+Si ejecutas `python iodes.py` sin nada más (por ejemplo, con el botón «Run» del editor),
+también se abre el chat.
+
 ## Comandos
 
 Todo se hace con `iodes.py`:

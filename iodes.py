@@ -341,7 +341,7 @@ def cmd_chat(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="comando", required=True)
+    sub = parser.add_subparsers(dest="comando")
     p = sub.add_parser("entrenar", help="pre-entrenar con el corpus")
     p.add_argument("--pasos", type=int, default=C.PASOS)
     p.add_argument("--salida", default=C.PESOS_BASE, help="archivo de pesos a escribir")
@@ -355,8 +355,11 @@ def main(argv=None):
     p.set_defaults(funcion=cmd_explorar)
     sub.add_parser("chat", help="conversar y corregir").set_defaults(funcion=cmd_chat)
     args = parser.parse_args(argv)
+    if args.comando is None:  # p. ej. al pulsar el botón «Run» del editor
+        print("No escribiste ningún comando, así que abro el chat. "
+              "Para ver los demás: python iodes.py -h")
     try:
-        args.funcion(args)
+        getattr(args, "funcion", cmd_chat)(args)
     except (FileNotFoundError, ValueError) as error:
         sys.exit(f"Error: {error}")
 
